@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cognitive Games</title>
+
+    <!-- Wasm Stuff -->
+    <!-- Note - I used Go1.21.1 to dev & compile binary, so pulling from branch "release-branch.go1.27". Make 
+    sure this is consistent if changes to versioning - Download: https://github.com/golang/go/blob/release-branch.go1.27/lib/wasm/wasm_exec.js -->
+    <script src="./libs/go1.27/wasm_exec.js"></script>
+    <script>
+        const go = new Go();
+        const GAME_BIN_SELECTED = "./shape cypher/build/ShapeCyther.wasm" // Currently hard-coded in (only this one game)
+        WebAssembly.instantiateStreaming(fetch(GAME_BIN_SELECTED), go.importObject)
+        .then(res =>{
+            go.run(res.instance);   
+        });
+    </script>
+
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #645f7c;
+        }
+        /* Canvas scales to fill the iframe safely */
+        canvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+    </style>
+
+</head>
+<body>
+    <!-- NOTE, This shall be used as an IFRAME, and will dynamically load the selected game -->
+    
+</body>
+</html>
