@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Cognitive Games</title>
+    <title>Shape Cypher Game</title>
 
     <!-- Wasm Stuff -->
     <!-- Note - I used Go1.21.1 to dev & compile binary, so pulling from branch "release-branch.go1.27". Make 
@@ -11,7 +11,9 @@
     <script src="./libs/go1.27/wasm_exec.js"></script>
     <script>
         const go = new Go();
-        const GAME_BIN_SELECTED = "./shape cypher/build/ShapeCyther.wasm" // Currently hard-coded in (only this one game)
+        
+        const GAME_BIN_SELECTED = "./shape_cypher/build/ShapeCyther.wasm" // Currently hard-coded in (only this one game)
+        console.log(`Loading Game: ${GAME_BIN_SELECTED}`)
         WebAssembly.instantiateStreaming(fetch(GAME_BIN_SELECTED), go.importObject)
         .then(res =>{
             go.run(res.instance);   
