@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image/color"
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/ebitenutil"
+	"github.com/hajimehoshi/ebiten/v2/inpututil"
 
 	"github.com/ebitengine/debugui"
 	"github.com/hajimehoshi/ebiten/v2/text/v2"
@@ -20,6 +22,14 @@ import (
 )
 
 const ()
+
+// Textures
+var (
+	texturePacks     = map[string][]string{}
+	BLOCKTEXTURESIZE = [2]int{1, 2}
+
+	GAMEOFFSET = [2]float64{25.0, 25.0}
+)
 
 type Shape struct {
 	ID int
@@ -38,11 +48,56 @@ type Sequence struct {
 type Cell struct {
 	cypher [4]int
 
-	cellDrawOp *ebiten.DrawImageOptions
-	isShown    bool
+	texRef  string
+	GeoM    *ebiten.GeoM
+	isShown bool
+	imgW    int
+	imgH    int
 
 	isOptional    bool
 	isLegitCypher bool
+}
+
+func newCell(cellType int, gridPos [2]int, isLegitOption bool, cypher [4]int) *Cell {
+	var geoM ebiten.GeoM
+
+	if cellType == 0 {
+
+		// Gems on Blocks
+		blockScale := []float64{2.25, 1.5}
+		BLOCKSIZE := []float64{1024 * blockScale[0], 650 * blockScale[1]}
+
+		x := GAMEOFFSET[0] + float64(BLOCKSIZE[0]*float64(gridPos[1]))
+		y := GAMEOFFSET[1] + float64(BLOCKSIZE[1]*float64(gridPos[0]))
+
+		geoM.Scale(blockScale[0], blockScale[1])
+		geoM.Translate(x, y)
+
+		return &Cell{cypher: cypher, isShown: true, isOptional: false, isLegitCypher: true, texRef: texturePacks["block"][1], GeoM: &geoM}
+	} else {
+		CYTHERGRIDOFFSET := 500.0
+
+		cytherBlockScale := []float64{1.75, 1.5}
+		CYTHERBLOCKSIZE := []float64{1024 * cytherBlockScale[0], 512 * cytherBlockScale[1]}
+		cytherBlockSpacing := 700.0
+
+		x := GAMEOFFSET[0] + float64(CYTHERBLOCKSIZE[0]*float64(gridPos[1])) + cytherBlockSpacing
+		y := GAMEOFFSET[1] + float64(CYTHERBLOCKSIZE[1]*float64(gridPos[0])) + CYTHERGRIDOFFSET
+
+		// Draw cell around/behind text
+		geoM.Scale(cytherBlockScale[0], cytherBlockScale[1])
+		geoM.Translate(x, y)
+
+		if cellType == 1 {
+			// Cypher Cell
+
+			return &Cell{cypher: cypher, isShown: false, isOptional: false, isLegitCypher: true, texRef: texturePacks["block"][2], GeoM: &geoM, imgW: 1024, imgH: 512}
+		} else {
+			// Optional Cell
+			return &Cell{cypher: cypher, isShown: false, isOptional: true, isLegitCypher: isLegitOption, texRef: texturePacks["block"][2], GeoM: &geoM, imgW: 1024, imgH: 512}
+		}
+	}
+
 }
 
 type Game struct {
@@ -61,7 +116,6 @@ type Game struct {
 	// Textures
 	textures map[string]*ebiten.Image
 	// Category: [texture1, tex2, ...]
-	texturePacks map[string][]string
 
 	show                 bool
 	ORIGINAL_SHAPE_CODES [4]int
@@ -85,25 +139,37 @@ func NewGame() *Game {
 	return game
 }
 
-func isOverlapping() {
-
-}
-
 func (g *Game) Update() error {
 
-	if ebiten.IsMouseButtonPressed(ebiten.MouseButton0) {
-		g.show = true
-	} else {
-		g.show = false
-	}
+	if inpututil.IsMouseButtonJustReleased(ebiten.MouseButton0) {
+		mx, my := ebiten.CursorPosition()
+		// fmt.Print("Clicked at: ")
+		// fmt.Print(mx)
+		// fmt.Print(", ")
+		// fmt.Print(my)
 
-	// TODO: Make Cells Interactive
-	// for _, row := range g.grid {
-	// 	for _, cell := range row {
-	// 		if
-	// 	}
-	// }
-	//g.debugui.Update()
+		for _, row := range g.grid {
+			for _, cell := range row {
+
+				if cell != nil && cell.isOptional {
+
+					invGeom := *cell.GeoM
+					invGeom.Invert()
+
+					lx, ly := invGeom.Apply(float64(mx), float64(my))
+					if lx >= 0 && lx < float64(cell.imgW) && ly > 0 && ly < float64(cell.imgH) {
+						if cell.isLegitCypher {
+							fmt.Println("CORRECT!")
+						} else {
+							fmt.Println("INCORRECT!")
+						}
+						break
+					}
+				}
+			}
+		}
+
+	}
 
 	return nil
 }
@@ -122,29 +188,21 @@ func ShapeDraw(g *Game, screen *ebiten.Image, gridPos [2]int, cell Cell) {
 
 	//xPadding := 750 // How much is left over divided by two for each side
 
-	GEMSIZE := 512
-	GEMOFFSET := []float64{95, 115}
-
-	GAMEOFFSET := [2]float64{25.0, 25.0}
-
 	cellOp := &ebiten.DrawImageOptions{}
 	// cellOp.GeoM.Scale(blockScale[0], blockScale[1])
 	// cellOp.GeoM.Translate(x, y)
 
 	// fmt.Println("padding: " + strconv.Itoa(xPadding) + " y: " + fmt.Sprintf("%f", y) + " GridPos[0]: " + strconv.Itoa(gridPos[0]))
+	x := cell.GeoM.Element(0, 2)
+	y := cell.GeoM.Element(1, 2)
+	cellOp.GeoM = *cell.GeoM
 
 	if cell.isShown {
 
-		blockScale := []float64{2.25, 1.5}
-		BLOCKSIZE := []float64{1024 * blockScale[0], 1024 * blockScale[1]}
+		screen.DrawImage(g.textures[cell.texRef], cellOp)
 
-		x := GAMEOFFSET[0] + float64(BLOCKSIZE[0]*float64(gridPos[1]))
-		y := GAMEOFFSET[1] + float64(BLOCKSIZE[1]*float64(gridPos[0]))
-
-		// For the first and last cells - Shows initial & ultimate shape positioning
-		cellOp.GeoM.Scale(blockScale[0], blockScale[1])
-		cellOp.GeoM.Translate(x, y)
-		screen.DrawImage(g.textures[g.texturePacks["block"][1]], cellOp)
+		GEMSIZE := 512
+		GEMOFFSET := []float64{95, 115}
 
 		// Draw Gems
 		for index, gemID := range cell.cypher {
@@ -152,22 +210,12 @@ func ShapeDraw(g *Game, screen *ebiten.Image, gridPos [2]int, cell Cell) {
 			gemOp.GeoM.Translate(
 				x+float64(index*(GEMSIZE+10))+GEMOFFSET[0],
 				y+GEMOFFSET[1])
-			screen.DrawImage(g.textures[g.texturePacks["gem"][gemID-1]], gemOp)
+			screen.DrawImage(g.textures[texturePacks["gem"][gemID-1]], gemOp)
 
 		}
 	} else {
 
-		cytherBlockScale := []float64{1.75, 1.5}
-		CYTHERBLOCKSIZE := []float64{1024 * cytherBlockScale[0], 1024 * cytherBlockScale[1]}
-		cytherBlockSpacing := 700.0
-
-		x := GAMEOFFSET[0] + float64(CYTHERBLOCKSIZE[0]*float64(gridPos[1])) + cytherBlockSpacing
-		y := GAMEOFFSET[1] + float64(CYTHERBLOCKSIZE[1]*float64(gridPos[0]))
-
-		// Draw cell around/behind text
-		cellOp.GeoM.Scale(cytherBlockScale[0], cytherBlockScale[1])
-		cellOp.GeoM.Translate(x, y)
-		screen.DrawImage(g.textures[g.texturePacks["block"][2]], cellOp)
+		screen.DrawImage(g.textures[cell.texRef], cellOp)
 
 		FONTOFFSET := [2]float64{350.0, 75.0}
 
@@ -183,7 +231,7 @@ func ShapeDraw(g *Game, screen *ebiten.Image, gridPos [2]int, cell Cell) {
 
 		text.Draw(
 			screen,
-			strings.Join(strSlice, " "),
+			strings.Join(strSlice, "  "),
 			g.fontFace,
 			textOp)
 
@@ -215,60 +263,12 @@ func (g *Game) Layout(outsideWidth, outsideHeight int) (screenWidth, screenHeigh
 }
 
 func (g *Game) Setup() error {
-	// Index Range (0, 1, ...)
-	ROWS := 3
-	OPTIONALROWS := 1
-	//CYPHERED_ROWS := [2]int{1, 3}  then shows rows will be 0 & 4, optional row will be 2
-
-	//g.grid = make([][]*Cell, ROWS)
-
-	for row := 0; row < ROWS; row++ {
-		if row == OPTIONALROWS {
-			// This row has multiple sequences to display
-			// Need to have two random, one legit
-
-			rowCyphers := [3]Cell{
-				{cypher: [4]int{1, 2, 3, 4}, isOptional: true, isLegitCypher: true},
-				{cypher: [4]int{4, 4, 4, 4}, isOptional: true, isLegitCypher: false},
-				{cypher: [4]int{4, 4, 4, 4}, isOptional: true, isLegitCypher: false},
-			}
-			optionsShuffle := [3]int{2, 0, 1} // Needs to be random array, same as shape cyphersfor non legit cyphers above
-
-			g.grid = append(g.grid, []*Cell{
-				&rowCyphers[optionsShuffle[0]],
-				&rowCyphers[optionsShuffle[1]],
-				&rowCyphers[optionsShuffle[2]],
-			})
-
-		} else {
-
-			rowCypher := Cell{cypher: [4]int{1, 2, 3, 4}, isShown: true, isOptional: true, isLegitCypher: true}
-			g.grid = append(g.grid, []*Cell{
-				nil,
-				&rowCypher,
-				nil,
-			})
-		}
-	}
-
-	fmt.Println("GRID DATA:")
-	fmt.Println(g.grid)
-
-	// for rowIndex, rowArr := range g.grid {
-	// 	for _, item := range rowArr {
-	// 		fmt.Println(item)
-	// 	}
-
-	// 	g.DEBUGMSG += string(rowIndex)
-	// }
 
 	// Load Textures
 	ASSETSROOT := "./shape_cypher/Assets/PuzzleGamesGraphicsPack/"
 	g.textures = make(map[string]*ebiten.Image)
-	g.texturePacks = make(map[string][]string)
+	texturePacks = make(map[string][]string)
 	//g.texturePaths = make([]string)
-
-	texturePacks := map[string][]string{}
 
 	texturePacks["gem"] = []string{
 		"Gems/gem_emerald_green_outline.png",
@@ -283,12 +283,12 @@ func (g *Game) Setup() error {
 		"Blocks/paddle_normal_outline.png",
 	}
 
-	for packName, texturePack := range texturePacks {
+	for _, texturePack := range texturePacks {
 		for _, texturePath := range texturePack {
-			texturePath := ASSETSROOT + texturePath
-			g.texturePacks[packName] = append(g.texturePacks[packName], texturePath)
-			texture, _, err := ebitenutil.NewImageFromFile(texturePath)
+			fullTexturePath := ASSETSROOT + texturePath
+			//texturePack[packName] = append(&texturePacks[packName], &texturePath)
 
+			texture, _, err := ebitenutil.NewImageFromFile(fullTexturePath)
 			if err != nil {
 				log.Fatal(err)
 			} else {
@@ -298,7 +298,7 @@ func (g *Game) Setup() error {
 
 	}
 	fmt.Println("LOADED TEXTURES:")
-	fmt.Println(g.texturePacks)
+	fmt.Println(g.textures)
 
 	// Font
 
@@ -310,6 +310,52 @@ func (g *Game) Setup() error {
 	g.fontFace = text.NewGoXFace(basicfont.Face7x13)
 
 	fmt.Println("FONT LOADED")
+
+	// CREATE GRID
+
+	// Index Range (0, 1, ...)
+	ROWS := 5
+	OPTIONALROWS := []int{2}
+	CYPTHERROWS := []int{1, 3}
+	//CYPHERED_ROWS := [2]int{1, 3}  then shows rows will be 0 & 4, optional row will be 2
+
+	//g.grid = make([][]*Cell, ROWS)
+
+	for row := 0; row < ROWS; row++ {
+		if slices.Contains(OPTIONALROWS, row) {
+			// This row has multiple sequences to display
+			// Need to have two random, one legit
+
+			rowCyphers := [3]bool{
+				true, false, false,
+			}
+			optionsShuffle := [3]int{2, 0, 1} // Needs to be random array, same as shape cyphersfor non legit cyphers above
+
+			g.grid = append(g.grid, []*Cell{
+				newCell(2, [2]int{row, 0}, rowCyphers[optionsShuffle[0]], [4]int{1, 2, 3, 4}),
+				newCell(2, [2]int{row, 1}, rowCyphers[optionsShuffle[1]], [4]int{1, 2, 3, 4}),
+				newCell(2, [2]int{row, 2}, rowCyphers[optionsShuffle[2]], [4]int{1, 2, 3, 4}),
+			})
+
+		} else if slices.Contains(CYPTHERROWS, row) {
+			g.grid = append(g.grid, []*Cell{
+				nil,
+				newCell(1, [2]int{row, 1}, true, [4]int{1, 2, 3, 4}),
+				nil,
+			})
+
+		} else {
+			// First and Last cell
+			g.grid = append(g.grid, []*Cell{
+				nil,
+				newCell(0, [2]int{row, 1}, true, [4]int{1, 2, 3, 4}),
+				nil,
+			})
+		}
+	}
+
+	fmt.Println("GRID DATA:")
+	fmt.Println(g.grid)
 
 	return nil
 }
