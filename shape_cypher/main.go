@@ -5,7 +5,9 @@ import (
 	_ "embed"
 	"fmt"
 	"image/color"
+	"io"
 	"log"
+	"math/rand/v2"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +15,8 @@ import (
 	shapes "github.com/erparts/go-shapes"
 
 	"github.com/hajimehoshi/ebiten/v2"
+	"github.com/hajimehoshi/ebiten/v2/audio"
+	"github.com/hajimehoshi/ebiten/v2/audio/wav"
 	"github.com/hajimehoshi/ebiten/v2/ebitenutil"
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
 
@@ -28,7 +32,7 @@ var (
 	texturePacks     = map[string][]string{}
 	BLOCKTEXTURESIZE = [2]int{1, 2}
 
-	GAMEOFFSET = [2]float64{25.0, 25.0}
+	GAMEOFFSET = [2]float64{450.0, 500.0}
 )
 
 type Shape struct {
@@ -46,7 +50,7 @@ type Sequence struct {
 }
 
 type Cell struct {
-	cypher [4]int
+	cypher []int
 
 	texRef  string
 	GeoM    *ebiten.GeoM
@@ -58,7 +62,7 @@ type Cell struct {
 	isLegitCypher bool
 }
 
-func newCell(cellType int, gridPos [2]int, isLegitOption bool, cypher [4]int) *Cell {
+func newCell(cellType int, gridPos [2]int, isLegitOption bool, cypher []int) *Cell {
 	var geoM ebiten.GeoM
 
 	if cellType == 0 {
@@ -75,11 +79,11 @@ func newCell(cellType int, gridPos [2]int, isLegitOption bool, cypher [4]int) *C
 
 		return &Cell{cypher: cypher, isShown: true, isOptional: false, isLegitCypher: true, texRef: texturePacks["block"][1], GeoM: &geoM}
 	} else {
-		CYTHERGRIDOFFSET := 500.0
+		CYTHERGRIDOFFSET := 550.0
 
 		cytherBlockScale := []float64{1.75, 1.5}
 		CYTHERBLOCKSIZE := []float64{1024 * cytherBlockScale[0], 512 * cytherBlockScale[1]}
-		cytherBlockSpacing := 700.0
+		cytherBlockSpacing := 750.0
 
 		x := GAMEOFFSET[0] + float64(CYTHERBLOCKSIZE[0]*float64(gridPos[1])) + cytherBlockSpacing
 		y := GAMEOFFSET[1] + float64(CYTHERBLOCKSIZE[1]*float64(gridPos[0])) + CYTHERGRIDOFFSET
@@ -101,6 +105,8 @@ func newCell(cellType int, gridPos [2]int, isLegitOption bool, cypher [4]int) *C
 }
 
 type Game struct {
+	gameState string
+
 	// Not Used
 	renderer *shapes.Renderer
 
@@ -108,6 +114,9 @@ type Game struct {
 	fontFace text.Face
 	debugui  debugui.DebugUI
 	textSrc  *text.GoTextFaceSource
+
+	// Audio
+	soundPlayers map[string][]byte
 
 	// Screen
 	screenWidth  int
@@ -124,14 +133,27 @@ type Game struct {
 	grid    [][]*Cell
 	cyphers [1]Sequence
 
-	DEBUGMSG string
+	choiceMade  bool
+	level       int64
+	playerScore int64
+	streak      int64
+	// Just used to determine whether to increase or decrease level
+	_levelStreak int64
+	_levelScore  int64
+
+	_gameTime    float64
+	_timeElapsed float64
+	// Used for delays - such as when changing a level
+	_timeCapture float64
 }
 
 func NewGame() *Game {
 	// Instantiate
 	game := &Game{
-		grid:     make([][]*Cell, 0),
-		renderer: shapes.NewRenderer(),
+		gameState:    "MENU",
+		grid:         make([][]*Cell, 0),
+		renderer:     shapes.NewRenderer(),
+		soundPlayers: make(map[string][]byte),
 	}
 	// Call Initial Setup
 	game.Setup()
@@ -139,36 +161,106 @@ func NewGame() *Game {
 	return game
 }
 
+func (g *Game) spawnSound(name string) {
+	decodedBytes, ok := g.soundPlayers[name]
+	if !ok {
+		fmt.Println("COULD NOT FOUND SOUND IN LOADED AUDIO!")
+		return
+	}
+	reader := bytes.NewReader(decodedBytes)
+	soundPlayer, err := audioContext.NewPlayer(reader)
+	if err != nil {
+		log.Fatal()
+	}
+
+	soundPlayer.Play()
+}
+
 func (g *Game) Update() error {
 
-	if inpututil.IsMouseButtonJustReleased(ebiten.MouseButton0) {
-		mx, my := ebiten.CursorPosition()
-		// fmt.Print("Clicked at: ")
-		// fmt.Print(mx)
-		// fmt.Print(", ")
-		// fmt.Print(my)
+	if g.gameState == "MENU" {
+		if inpututil.IsMouseButtonJustReleased(ebiten.MouseButton0) {
+			g.gameState = "PLAY"
+			g.Refresh()
+		}
+	} else if g.gameState == "SCORE" {
+		if inpututil.IsMouseButtonJustReleased(ebiten.MouseButton0) {
+			g.gameState = "MENU"
+		}
+	} else if g.gameState == "PLAY" {
 
-		for _, row := range g.grid {
-			for _, cell := range row {
+		// Time
+		tps := ebiten.ActualTPS()
+		if tps > 0 {
+			g._timeElapsed += 1.0 / tps
+		}
 
-				if cell != nil && cell.isOptional {
+		if g._timeElapsed > g._gameTime {
+			// Game Over
+			g.gameState = "SCORE"
+		}
 
-					invGeom := *cell.GeoM
-					invGeom.Invert()
+		// UI
+		if !g.choiceMade {
+			mx, my := ebiten.CursorPosition()
+			// fmt.Print("Clicked at: ")
+			// fmt.Print(mx)
+			// fmt.Print(", ")
+			// fmt.Print(my)
 
-					lx, ly := invGeom.Apply(float64(mx), float64(my))
-					if lx >= 0 && lx < float64(cell.imgW) && ly > 0 && ly < float64(cell.imgH) {
-						if cell.isLegitCypher {
-							fmt.Println("CORRECT!")
+			for _, row := range g.grid {
+				for _, cell := range row {
+
+					if cell != nil && cell.isOptional {
+						invGeom := *cell.GeoM
+						invGeom.Invert()
+
+						lx, ly := invGeom.Apply(float64(mx), float64(my))
+						if lx >= 0 && lx < float64(cell.imgW) && ly > 0 && ly < float64(cell.imgH) {
+							if inpututil.IsMouseButtonJustReleased(ebiten.MouseButton0) {
+								if cell.isLegitCypher {
+									cell.texRef = texturePacks["block"][4]
+									g._levelScore += 1
+									g._levelStreak += 1
+									g.playerScore += g.level * g.level
+									g.spawnSound("correct")
+								} else {
+									cell.texRef = texturePacks["block"][5]
+									// g.playerScore -= 1
+									if g._levelStreak == 0 {
+										// I have done this just quickly to bring the
+										// player down a level when createGrid() is being
+										// constructed
+										g._levelStreak = -1
+									} else {
+										g._levelStreak = 0
+									}
+
+									g.playerScore -= (g.level * g.level) / 2
+									g.spawnSound("incorrect")
+								}
+
+								// Set to change level
+								g.choiceMade = true
+								g._timeCapture = g._timeElapsed
+
+								break
+							} else {
+								// Hovering Over Optional cell
+								cell.texRef = texturePacks["block"][3]
+							}
 						} else {
-							fmt.Println("INCORRECT!")
+							// Not Hovering Over Optional Cell
+							cell.texRef = texturePacks["block"][2]
 						}
-						break
 					}
 				}
 			}
+		} else if g._timeElapsed-g._timeCapture > 1.5 {
+			// After grace period (Add short grace period with win or loss sound effect)
+			g.createGrid()
+			g.choiceMade = false
 		}
-
 	}
 
 	return nil
@@ -242,13 +334,60 @@ func ShapeDraw(g *Game, screen *ebiten.Image, gridPos [2]int, cell Cell) {
 func (g *Game) Draw(screen *ebiten.Image) {
 	screen.Fill(color.RGBA{220, 220, 220, 255})
 
-	for rowIndex, row := range g.grid {
-		//fmt.Printf("--- Starting Outer Row Index: %d (Columns: %d) ---\n", rowIndex, len(row))
+	if g.gameState == "MENU" {
+		textOp := &text.DrawOptions{}
+		textOp.GeoM.Scale(15.5, 15.5) // ALWAYS SCALE FIRST
+		textOp.GeoM.Translate(float64(g.screenWidth)/2-1300, float64(g.screenHeight)/2)
+		textOp.ColorScale.ScaleWithColor(color.Black)
+		// Game Score, Level, Stats, etc
+		text.Draw(
+			screen,
+			"Click Anywhere To Play!",
+			g.fontFace,
+			textOp)
+	}
 
-		for colIndex, cell := range row {
+	if g.gameState == "SCORE" {
+		textOp := &text.DrawOptions{}
+		textOp.GeoM.Scale(15.5, 15.5) // ALWAYS SCALE FIRST
+		textOp.GeoM.Translate(float64(g.screenWidth)/2-800, float64(g.screenHeight)/2)
+		textOp.ColorScale.ScaleWithColor(color.Black)
+		// Game Score, Level, Stats, etc
+		text.Draw(
+			screen,
+			fmt.Sprintf("You Scored: %d", g.playerScore),
+			g.fontFace,
+			textOp)
+	}
 
-			if cell != nil {
-				ShapeDraw(g, screen, [2]int{rowIndex, colIndex}, *cell)
+	if g.gameState == "PLAY" {
+		textOp := &text.DrawOptions{}
+		textOp.GeoM.Scale(15.5, 15.5) // ALWAYS SCALE FIRST
+		textOp.GeoM.Translate(15, 15)
+		textOp.ColorScale.ScaleWithColor(color.Black)
+		// Game Score, Level, Stats, etc
+		text.Draw(
+			screen,
+			"Score: "+strconv.Itoa(int(g.playerScore)),
+			g.fontFace,
+			textOp)
+
+		timeTextOp := &text.DrawOptions{}
+		timeTextOp.GeoM.Scale(15.5, 15.5) // ALWAYS SCALE FIRST
+		timeTextOp.GeoM.Translate(15, 250.0)
+		timeTextOp.ColorScale.ScaleWithColor(color.Black)
+		text.Draw(screen,
+			"Time: "+fmt.Sprintf("%.2fs", g._gameTime-g._timeElapsed),
+			g.fontFace, timeTextOp)
+
+		for rowIndex, row := range g.grid {
+			//fmt.Printf("--- Starting Outer Row Index: %d (Columns: %d) ---\n", rowIndex, len(row))
+
+			for colIndex, cell := range row {
+
+				if cell != nil {
+					ShapeDraw(g, screen, [2]int{rowIndex, colIndex}, *cell)
+				}
 			}
 		}
 	}
@@ -261,6 +400,33 @@ func (g *Game) Layout(outsideWidth, outsideHeight int) (screenWidth, screenHeigh
 	g.screenHeight = 240 * 25
 	return g.screenWidth, g.screenHeight
 }
+
+func (g *Game) Refresh() {
+	g.playerScore = 0
+	g.streak = 0
+	g.level = 1
+	g._levelStreak = 0
+	g._levelScore = 0
+	g._gameTime = 60 * 5 // 60s * {x}mins
+	g._timeElapsed = 0.0
+	g._timeCapture = 0.0
+
+	// CREATE GRID
+	g.createGrid()
+}
+
+//go:embed Assets/Fonts/Calibre-0P3z.ttf
+var ttf []byte
+
+//go:embed Assets/Audio/correct.wav
+var audioCorrect []byte
+
+//go:embed Assets/Audio/incorrect.wav
+var audioIncorrect []byte
+
+var audioContext *audio.Context
+var soundCorrectPlayer *audio.Player
+var soundIncorrectPlayer *audio.Player
 
 func (g *Game) Setup() error {
 
@@ -281,6 +447,8 @@ func (g *Game) Setup() error {
 		"Blocks/block_2_white_outline.png",
 		"Blocks/paddle_normal.png",
 		"Blocks/paddle_normal_outline.png",
+		"Blocks/paddle_correct_outline.png",
+		"Blocks/paddle_incorrect_outline.png",
 	}
 
 	for _, texturePack := range texturePacks {
@@ -301,7 +469,6 @@ func (g *Game) Setup() error {
 	fmt.Println(g.textures)
 
 	// Font
-
 	src, err := text.NewGoTextFaceSource(bytes.NewReader(ttf))
 	if err != nil {
 		log.Fatal(err)
@@ -311,57 +478,199 @@ func (g *Game) Setup() error {
 
 	fmt.Println("FONT LOADED")
 
+	// Audio - Players gets loaded into g.soundPlayers
+	audioContext = audio.NewContext(44100)
+	g.loadAudio("correct", audioCorrect)
+	g.loadAudio("incorrect", audioIncorrect)
+
+	fmt.Println("AUDIO LOADED")
+
+	// Game Variables
+	g.Refresh()
+
+	// Little Message
+	fmt.Println("No cheating! Have fun :)\n-Patrick")
+
+	return nil
+}
+
+func (g *Game) loadAudio(name string, fileBytes []byte) {
+	stream, err := wav.DecodeWithoutResampling(bytes.NewBuffer(fileBytes))
+	if err != nil {
+		log.Fatal()
+	}
+
+	decodedBytes, err := io.ReadAll(stream) // := audio.NewInfiniteLoop(stream, stream.Length())
+	if err != nil {
+		log.Fatal()
+	}
+
+	// Loads the player into map for easy use
+	g.soundPlayers[name] = decodedBytes
+}
+
+func (g *Game) createGrid() {
 	// CREATE GRID
+	g.grid = make([][]*Cell, 0)
+	// Not sure if Go has a garbage collector - may need to delete previous g.grid data
 
-	// Index Range (0, 1, ...)
-	ROWS := 5
-	OPTIONALROWS := []int{2}
-	CYPTHERROWS := []int{1, 3}
-	//CYPHERED_ROWS := [2]int{1, 3}  then shows rows will be 0 & 4, optional row will be 2
+	// Level Specific Setup //
+	var SHUFFLEROWS int
+	var OPTIONALROWS []int
+	var CYPTHERROWS []int
 
-	//g.grid = make([][]*Cell, ROWS)
+	// Set level according to current score and streak
+	if (g._levelScore >= 3 && g._levelStreak > 2) || (g._levelScore > 3) {
+		g.level += 1
+		g._levelScore = 0
+		g._levelStreak = 0
 
-	for row := 0; row < ROWS; row++ {
+	} else if g._levelStreak < 0 {
+		if g.level != 1 {
+			g.level -= 1
+			g.playerScore -= 1
+		}
+	}
+
+	//g.playerScore = g.level
+
+	// Define parameters according to level
+	switch g.level {
+	case 1: // If want to score by level instead 1,2,3,4,5:
+		SHUFFLEROWS = 1
+		OPTIONALROWS = []int{1}
+		CYPTHERROWS = []int{}
+
+	case 2:
+		SHUFFLEROWS = 2
+		if rand.IntN(2) == 1 {
+			// Optional row then cypher row
+			OPTIONALROWS = []int{1}
+			CYPTHERROWS = []int{2}
+		} else {
+			// cypher row then optional row
+			CYPTHERROWS = []int{1}
+			OPTIONALROWS = []int{2}
+		}
+
+	case 3, 4:
+		SHUFFLEROWS = 3
+		OPTIONALROWS = []int{2}
+		CYPTHERROWS = []int{1, 3}
+
+	default:
+		SHUFFLEROWS = 4
+		if rand.IntN(2) == 1 {
+			OPTIONALROWS = []int{2}
+			CYPTHERROWS = []int{1, 3, 4}
+		} else {
+			OPTIONALROWS = []int{3}
+			CYPTHERROWS = []int{1, 2, 4}
+		}
+	}
+
+	//////////////////////////
+
+	newShuffle := []int{1, 2, 3, 4}
+
+	// First cell
+	g.grid = append(g.grid, []*Cell{
+		nil,
+		newCell(0, [2]int{0, 1}, true, newShuffle),
+		nil,
+	})
+
+	var newSequence []int
+	var prevSequence []int
+
+	newSequence = newShuffle
+
+	// Shuffled Rows
+	for row := 1; row < SHUFFLEROWS+1; row++ {
+		newShuffle = getRandomSequence(1, 4)
+		prevSequence = newSequence
+		newSequence = []int{
+			prevSequence[newShuffle[0]-1],
+			prevSequence[newShuffle[1]-1],
+			prevSequence[newShuffle[2]-1],
+			prevSequence[newShuffle[3]-1],
+		}
+
 		if slices.Contains(OPTIONALROWS, row) {
 			// This row has multiple sequences to display
-			// Need to have two random, one legit
 
-			rowCyphers := [3]bool{
-				true, false, false,
+			optionalCells := []*Cell{
+				newCell(2, [2]int{row, 0}, false, getRandomSequence(1, 4)),
+				newCell(2, [2]int{row, 1}, false, getRandomSequence(1, 4)),
+				newCell(2, [2]int{row, 2}, false, getRandomSequence(1, 4)),
 			}
-			optionsShuffle := [3]int{2, 0, 1} // Needs to be random array, same as shape cyphersfor non legit cyphers above
+
+			// Select 1 option randomly to be the legit shuffle
+			trueShuffle := rand.IntN(3)
+			optionalCells[trueShuffle].isLegitCypher = true
+			optionalCells[trueShuffle].cypher = newShuffle
+
+			// For Debugging
+			// fmt.Print("Debug Guide: ")
+			// fmt.Println(optionalCells[trueShuffle].cypher)
+
+			// Enforce Prevention of Sequence Duplicates
+			for cellIdx, cell := range optionalCells {
+				for otherCellIdx, otherCell := range optionalCells {
+					if cellIdx != otherCellIdx && cellIdx != trueShuffle {
+						// Make sure not comparing against its own sequence AND make sure not reshuffling the true shuffle
+						if slices.Equal(cell.cypher, otherCell.cypher) {
+							randomIdxToSwap1 := rand.IntN(2) + 2
+							randomIdxToSwap2 := rand.IntN(2)
+
+							// Swap Indices
+							// fmt.Print("Before: "); fmt.Println(cell.cypher)
+							temp := cell.cypher[randomIdxToSwap2]
+
+							cell.cypher[randomIdxToSwap2] = cell.cypher[randomIdxToSwap1]
+							cell.cypher[randomIdxToSwap1] = temp
+							// fmt.Print("after: "); fmt.Println(cell.cypher)
+
+							// fmt.Println("HAD TO CHANGE A DUPLICATE")
+						}
+
+					}
+				}
+
+			}
 
 			g.grid = append(g.grid, []*Cell{
-				newCell(2, [2]int{row, 0}, rowCyphers[optionsShuffle[0]], [4]int{1, 2, 3, 4}),
-				newCell(2, [2]int{row, 1}, rowCyphers[optionsShuffle[1]], [4]int{1, 2, 3, 4}),
-				newCell(2, [2]int{row, 2}, rowCyphers[optionsShuffle[2]], [4]int{1, 2, 3, 4}),
+				optionalCells[0],
+				optionalCells[1],
+				optionalCells[2],
 			})
 
 		} else if slices.Contains(CYPTHERROWS, row) {
-			g.grid = append(g.grid, []*Cell{
-				nil,
-				newCell(1, [2]int{row, 1}, true, [4]int{1, 2, 3, 4}),
-				nil,
-			})
 
-		} else {
-			// First and Last cell
 			g.grid = append(g.grid, []*Cell{
 				nil,
-				newCell(0, [2]int{row, 1}, true, [4]int{1, 2, 3, 4}),
+				newCell(1, [2]int{row, 1}, true, []int(newShuffle)),
 				nil,
 			})
 		}
 	}
 
-	fmt.Println("GRID DATA:")
-	fmt.Println(g.grid)
+	// Last Row
+	g.grid = append(g.grid, []*Cell{
+		nil,
+		newCell(0, [2]int{SHUFFLEROWS + 1, 1}, true, newSequence),
+		nil,
+	})
 
-	return nil
 }
 
-//go:embed Assets/Fonts/Calibre-0P3z.ttf
-var ttf []byte
+func getRandomSequence(minNum int, maxNum int) []int {
+	seq := rand.Perm(maxNum)
+	for idx := range seq {
+		seq[idx] += minNum
+	}
+	return seq
+}
 
 func main() {
 	ebiten.SetWindowTitle("Shape Cypher")
