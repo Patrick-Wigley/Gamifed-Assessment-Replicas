@@ -176,15 +176,37 @@ func (g *Game) spawnSound(name string) {
 	soundPlayer.Play()
 }
 
+func getInteraction() (int, int, bool) {
+	// For mouse-click
+	// Default - used for hovering if using mouse
+	x, y := ebiten.CursorPosition()
+
+	if inpututil.IsMouseButtonJustReleased(ebiten.MouseButton0) {
+		return x, y, true
+	}
+
+	// For touchscreens
+	releasedTouches := inpututil.AppendJustReleasedTouchIDs(nil)
+	if len(releasedTouches) > 0 {
+
+		lastTouchID := releasedTouches[0]
+		x, y := inpututil.TouchPositionInPreviousTick(lastTouchID)
+		return x, y, true
+	}
+
+	return x, y, false
+}
+
 func (g *Game) Update() error {
+	x, y, interacted := getInteraction()
 
 	if g.gameState == "MENU" {
-		if inpututil.IsMouseButtonJustReleased(ebiten.MouseButton0) {
+		if interacted {
 			g.gameState = "PLAY"
 			g.Refresh()
 		}
 	} else if g.gameState == "SCORE" {
-		if inpututil.IsMouseButtonJustReleased(ebiten.MouseButton0) {
+		if interacted {
 			g.gameState = "MENU"
 		}
 	} else if g.gameState == "PLAY" {
@@ -202,7 +224,7 @@ func (g *Game) Update() error {
 
 		// UI
 		if !g.choiceMade {
-			mx, my := ebiten.CursorPosition()
+
 			// fmt.Print("Clicked at: ")
 			// fmt.Print(mx)
 			// fmt.Print(", ")
@@ -215,9 +237,9 @@ func (g *Game) Update() error {
 						invGeom := *cell.GeoM
 						invGeom.Invert()
 
-						lx, ly := invGeom.Apply(float64(mx), float64(my))
+						lx, ly := invGeom.Apply(float64(x), float64(y))
 						if lx >= 0 && lx < float64(cell.imgW) && ly > 0 && ly < float64(cell.imgH) {
-							if inpututil.IsMouseButtonJustReleased(ebiten.MouseButton0) {
+							if interacted {
 								if cell.isLegitCypher {
 									cell.texRef = texturePacks["block"][4]
 									g._levelScore += 1
