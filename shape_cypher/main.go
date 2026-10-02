@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"image/color"
 	"io"
@@ -11,16 +12,16 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall/js"
 
-	shapes "github.com/erparts/go-shapes"
+	"github.com/ebitengine/debugui"
+	"github.com/yohamta/furex/v2"
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/audio"
 	"github.com/hajimehoshi/ebiten/v2/audio/wav"
 	"github.com/hajimehoshi/ebiten/v2/ebitenutil"
-	"github.com/hajimehoshi/ebiten/v2/inpututil"
 
-	"github.com/ebitengine/debugui"
 	"github.com/hajimehoshi/ebiten/v2/text/v2"
 	"golang.org/x/image/font/basicfont"
 )
@@ -29,10 +30,18 @@ const ()
 
 // Textures
 var (
+	gameInstance *Game
+	gameLoaded   = false
+
 	texturePacks     = map[string][]string{}
 	BLOCKTEXTURESIZE = [2]int{1, 2}
 
 	GAMEOFFSET = [2]float64{450.0, 500.0}
+
+	// js variables
+	jsOutQueue  Queue[map[string]any]
+	playerName  string
+	playerScore int
 )
 
 type Shape struct {
@@ -67,7 +76,7 @@ func newCell(cellType int, gridPos [2]int, isLegitOption bool, cypher []int) *Ce
 
 	if cellType == 0 {
 
-		// Gems on Blocks
+		// gems on blocks
 		blockScale := []float64{2.25, 1.5}
 		BLOCKSIZE := []float64{1024 * blockScale[0], 650 * blockScale[1]}
 
@@ -107,8 +116,12 @@ func newCell(cellType int, gridPos [2]int, isLegitOption bool, cypher []int) *Ce
 type Game struct {
 	gameState string
 
-	// Not Used
-	renderer *shapes.Renderer
+	// Widgets
+	widgetBuf *ebiten.Image
+	gameUI    *furex.View
+	nameEntry *WidgetEntry
+	shareBtn  *widgetButton
+	returnBtn *widgetButton
 
 	// Font
 	fontFace text.Face
@@ -121,6 +134,8 @@ type Game struct {
 	// Screen
 	screenWidth  int
 	screenHeight int
+	scaleW       int
+	scaleH       int
 
 	// Textures
 	textures map[string]*ebiten.Image
@@ -152,9 +167,40 @@ func NewGame() *Game {
 	game := &Game{
 		gameState:    "MENU",
 		grid:         make([][]*Cell, 0),
-		renderer:     shapes.NewRenderer(),
 		soundPlayers: make(map[string][]byte),
+
+		nameEntry: &WidgetEntry{
+			onClick: func() {
+				// js.Global().Get("document").Call("getElementById", "hidden-keyboard-input").Call("focus")
+			}},
+		shareBtn: &widgetButton{
+			Text:    "Share",
+			onClick: func() {},
+		},
+		returnBtn: &widgetButton{
+			Text:    "Return",
+			onClick: func() {},
+		},
 	}
+
+	// Widget Handlers
+	game.nameEntry.Setup()
+
+	game.shareBtn.onClick = func() {
+		inputtedPlayerName := game.nameEntry.InputText
+		fmt.Println(fmt.Sprintf("Sharing %s: %d", inputtedPlayerName, playerScore))
+		jsOutQueue = append(jsOutQueue, map[string]any{
+			"name":  inputtedPlayerName,
+			"score": playerScore,
+		})
+	}
+
+	game.returnBtn.onClick = func() {
+		game.gameState = "MENU"
+		// Hide HTML Entry
+		game.nameEntry.setDisplay(false)
+	}
+
 	// Call Initial Setup
 	game.Setup()
 
@@ -176,28 +222,8 @@ func (g *Game) spawnSound(name string) {
 	soundPlayer.Play()
 }
 
-func getInteraction() (int, int, bool) {
-	// For mouse-click
-	// Default - used for hovering if using mouse
-	x, y := ebiten.CursorPosition()
-
-	if inpututil.IsMouseButtonJustReleased(ebiten.MouseButton0) {
-		return x, y, true
-	}
-
-	// For touchscreens
-	releasedTouches := inpututil.AppendJustReleasedTouchIDs(nil)
-	if len(releasedTouches) > 0 {
-
-		lastTouchID := releasedTouches[0]
-		x, y := inpututil.TouchPositionInPreviousTick(lastTouchID)
-		return x, y, true
-	}
-
-	return x, y, false
-}
-
 func (g *Game) Update() error {
+
 	x, y, interacted := getInteraction()
 
 	if g.gameState == "MENU" {
@@ -206,9 +232,9 @@ func (g *Game) Update() error {
 			g.Refresh()
 		}
 	} else if g.gameState == "SCORE" {
-		if interacted {
-			g.gameState = "MENU"
-		}
+		playerScore = int(g.playerScore)
+		g.gameUI.Update()
+
 	} else if g.gameState == "PLAY" {
 
 		// Time
@@ -220,6 +246,7 @@ func (g *Game) Update() error {
 		if g._timeElapsed > g._gameTime {
 			// Game Over
 			g.gameState = "SCORE"
+			g.nameEntry.setDisplay(true)
 		}
 
 		// UI
@@ -318,7 +345,7 @@ func ShapeDraw(g *Game, screen *ebiten.Image, gridPos [2]int, cell Cell) {
 		GEMSIZE := 512
 		GEMOFFSET := []float64{95, 115}
 
-		// Draw Gems
+		// Draw gems
 		for index, gemID := range cell.cypher {
 			gemOp := &ebiten.DrawImageOptions{}
 			gemOp.GeoM.Translate(
@@ -372,14 +399,20 @@ func (g *Game) Draw(screen *ebiten.Image) {
 	if g.gameState == "SCORE" {
 		textOp := &text.DrawOptions{}
 		textOp.GeoM.Scale(15.5, 15.5) // ALWAYS SCALE FIRST
-		textOp.GeoM.Translate(float64(g.screenWidth)/2-800, float64(g.screenHeight)/2)
+		textOp.GeoM.Translate(float64(g.screenWidth)/2-800, float64(g.screenHeight)/2-400)
 		textOp.ColorScale.ScaleWithColor(color.Black)
 		// Game Score, Level, Stats, etc
+
+		// Display Score Widget
+		g.gameUI.Draw(screen)
+
 		text.Draw(
 			screen,
-			fmt.Sprintf("You Scored: %d", g.playerScore),
+			fmt.Sprintf("You Scored %d!", g.playerScore),
 			g.fontFace,
-			textOp)
+			textOp,
+		)
+
 	}
 
 	if g.gameState == "PLAY" {
@@ -418,8 +451,10 @@ func (g *Game) Draw(screen *ebiten.Image) {
 }
 
 func (g *Game) Layout(outsideWidth, outsideHeight int) (screenWidth, screenHeight int) {
-	g.screenWidth = 320 * 25
-	g.screenHeight = 240 * 25
+	g.scaleW = 25
+	g.scaleH = 25
+	g.screenWidth = 320 * g.scaleW
+	g.screenHeight = 240 * g.scaleH
 	return g.screenWidth, g.screenHeight
 }
 
@@ -429,7 +464,7 @@ func (g *Game) Refresh() {
 	g.level = 1
 	g._levelStreak = 0
 	g._levelScore = 0
-	g._gameTime = 60 * 5 // 60s * {x}mins
+	g._gameTime = 1 //60 * 5 // 60s * {x}mins
 	g._timeElapsed = 0.0
 	g._timeCapture = 0.0
 
@@ -437,13 +472,13 @@ func (g *Game) Refresh() {
 	g.createGrid()
 }
 
-//go:embed Assets/Fonts/Calibre-0P3z.ttf
+//go:embed assets/fonts/Calibre-0P3z.ttf
 var ttf []byte
 
-//go:embed Assets/Audio/correct.wav
+//go:embed assets/audio/correct.wav
 var audioCorrect []byte
 
-//go:embed Assets/Audio/incorrect.wav
+//go:embed assets/audio/incorrect.wav
 var audioIncorrect []byte
 
 var audioContext *audio.Context
@@ -452,25 +487,32 @@ var soundIncorrectPlayer *audio.Player
 
 func (g *Game) Setup() error {
 
+	// for {
+	// 	// Await JS communicatio establishment
+	// 	if gameLoaded == true {
+	// 		break
+	// 	}
+	// }
+
 	// Load Textures
-	ASSETSROOT := "./shape_cypher/Assets/PuzzleGamesGraphicsPack/"
+	ASSETSROOT := "./shape_cypher/assets/texturepack/"
 	g.textures = make(map[string]*ebiten.Image)
 	texturePacks = make(map[string][]string)
 	//g.texturePaths = make([]string)
 
 	texturePacks["gem"] = []string{
-		"Gems/gem_emerald_green_outline.png",
-		"Gems/gem_triangle_purple_outline.png",
-		"Gems/gem_diamond_blue_outline.png",
-		"Gems/gem_octagon_red_outline.png",
+		"gems/gem_emerald_green_outline.png",
+		"gems/gem_triangle_purple_outline.png",
+		"gems/gem_diamond_blue_outline.png",
+		"gems/gem_octagon_red_outline.png",
 	}
 	texturePacks["block"] = []string{
-		"Blocks/block_2_black_outline.png",
-		"Blocks/block_2_white_outline.png",
-		"Blocks/paddle_normal.png",
-		"Blocks/paddle_normal_outline.png",
-		"Blocks/paddle_correct_outline.png",
-		"Blocks/paddle_incorrect_outline.png",
+		"blocks/block_2_black_outline.png",
+		"blocks/block_2_white_outline.png",
+		"blocks/paddle_normal.png",
+		"blocks/paddle_normal_outline.png",
+		"blocks/paddle_correct_outline.png",
+		"blocks/paddle_incorrect_outline.png",
 	}
 
 	for _, texturePack := range texturePacks {
@@ -510,6 +552,33 @@ func (g *Game) Setup() error {
 	// Game Variables
 	g.Refresh()
 
+	// Widgets
+	g.gameUI = &furex.View{
+		Width:      8000,
+		Height:     6000,
+		AlignItems: furex.AlignItemCenter,
+		Justify:    furex.JustifyCenter,
+		Direction:  furex.Column,
+	}
+
+	g.gameUI.AddChild(&furex.View{
+		Width:        750,
+		Height:       300,
+		MarginBottom: 1500,
+		Handler:      g.returnBtn,
+	})
+	g.gameUI.AddChild(&furex.View{
+		Width:        2000,
+		Height:       300,
+		MarginBottom: 100,
+		Handler:      g.nameEntry,
+	})
+	g.gameUI.AddChild(&furex.View{
+		Width:   750,
+		Height:  300,
+		Handler: g.shareBtn,
+	})
+
 	// Little Message
 	fmt.Println("No cheating! Have fun :)\n-Patrick")
 
@@ -527,7 +596,7 @@ func (g *Game) loadAudio(name string, fileBytes []byte) {
 		log.Fatal()
 	}
 
-	// Loads the player into map for easy use
+	// Loads the sound-players into map for easy use
 	g.soundPlayers[name] = decodedBytes
 }
 
@@ -694,10 +763,65 @@ func getRandomSequence(minNum int, maxNum int) []int {
 	return seq
 }
 
+// "SendCookiesToGame"
+func loadCookieData(this js.Value, args []js.Value) any {
+	savedPlayerName := args[0].String()
+
+	if savedPlayerName != "" {
+		// gameInstance.nameEntry.InputText = playerName
+		gameInstance.nameEntry.InputText = savedPlayerName
+		fmt.Println(fmt.Sprintf("Playing as %s", savedPlayerName))
+	} else {
+		// gameInstance.nameEntry.InputText = "Guest"
+		fmt.Println("Playing as Guest")
+	}
+
+	return nil
+}
+
+// "RecvScoreFromGame"
+func sendDataToJS(this js.Value, args []js.Value) any {
+	data, exists := jsOutQueue.dequeue()
+	if exists {
+
+		bytes, err := json.Marshal(data)
+		if err != nil {
+			log.Fatal(err.Error())
+		}
+		return js.ValueOf(string(bytes))
+	}
+	return nil
+}
+
+func informJSGameStart(this js.Value, args []js.Value) any {
+	return true
+}
+
+func beginGame(this js.Value, args []js.Value) any {
+	fmt.Println("Game Start")
+	gameLoaded = true
+	return true
+}
+
 func main() {
+	// js connection
+	js.Global().Set("RecvScoreFromGame", js.FuncOf(sendDataToJS))
+	js.Global().Set("SendCookiesToGame", js.FuncOf(loadCookieData))
+
+	js.Global().Set("CheckGameStart", js.FuncOf(informJSGameStart))
+	js.Global().Set("AckGameStart", js.FuncOf(beginGame))
+
+	fmt.Println("Loaded js functions")
+	js.Global().Call("onGameReady", "Binary Loaded")
+
+	// await JS acknowledgement of gamestart
+
 	ebiten.SetWindowTitle("Shape Cypher")
 
-	if err := ebiten.RunGame(NewGame()); err != nil {
+	fmt.Println("Start game")
+	gameInstance = NewGame()
+
+	if err := ebiten.RunGame(gameInstance); err != nil {
 		log.Fatal(err)
 	}
 }

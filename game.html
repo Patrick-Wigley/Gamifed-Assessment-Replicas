@@ -3,21 +3,154 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Shape Cypher Game</title>
-
+    <title>Shape Shuffle Game</title>
+	<!-- test msg -->
+  
     <!-- Wasm Stuff -->
     <!-- Note - I used Go1.21.1 to dev & compile binary, so pulling from branch "release-branch.go1.27". Make 
     sure this is consistent if changes to versioning - Download: https://github.com/golang/go/blob/release-branch.go1.27/lib/wasm/wasm_exec.js -->
-    <script src="./libs/go1.27/wasm_exec.js"></script>
+    <script src="./libs/wasm_exec.js"></script>
     <script>
         const go = new Go();
         
-        const GAME_BIN_SELECTED = "./shape_cypher/build/ShapeCyther.wasm" // Currently hard-coded in (only this one game)
-        console.log(`Loading Game: ${GAME_BIN_SELECTED}`)
-        WebAssembly.instantiateStreaming(fetch(GAME_BIN_SELECTED), go.importObject)
-        .then(res =>{
-            go.run(res.instance);   
+        const GAME_BIN_SELECTED = "./libs/ShapeCyther.wasm" // Currently hard-coded in (only this one game)
+        console.log(`Loading Game Bin: ${GAME_BIN_SELECTED}`)
+      	
+        const gameReadyPromise = new Promise((resolve) => {
+            window.onGameReady = (message) => {
+                console.log("Go Binary Signal:", message);
+                resolve();
+            };
         });
+
+      
+        WebAssembly.instantiateStreaming(fetch(GAME_BIN_SELECTED), go.importObject)
+        .then(async res =>{
+            go.run(res.instance); 
+            
+            await gameReadyPromise;
+
+            const savedPlayerName = getCookie("playerName")
+
+            if (typeof window.SendCookiesToGame === "function") {
+                setTimeout(() => {
+                    window.SendCookiesToGame(savedPlayerName)
+                    // HACK - Set small delay to let game binary instatiate game variables before changing
+                    // fields in gameInstance *Game. 
+                }, 5000);
+            }
+            if (typeof window.AckGameStart === "function") {
+                window.AckGameStart()
+            }
+
+            await awaitInGameResponse()
+        }).catch(err => {
+            console.error("WASM Error: ", err)
+        });  
+        
+     
+     
+
+        async function postData(data){
+            try {
+                const payload = {
+                    name: data["name"],
+                    score: data["score"]
+                }
+
+                const response = await fetch(
+                    "https://neuralgains.uk/games/shapeshuffle/score.php",
+                    {
+                        method: "POST", 
+                        headers: {
+                            "Content-Type": "application/json"
+                        },
+                        body: JSON.stringify(payload)
+                    }    
+                ).then(response => response.text()
+                ).then(phpOut => {
+                    console.log("Posted without error")
+                    console.log(phpOut)
+                }).catch(err => {
+                    console.error("HTTP POST Error: " + err)
+                })
+            }catch (err) {
+                console.log(err)
+            }
+        }
+
+        function setCookie(cname, cvalue, exdays) {
+            const d = new Date();
+            d.setTime(d.getTime() + (exdays*24*60*60*1000));
+            let expires = "expires="+ d.toUTCString();
+            document.cookie = cname + "=" + cvalue + ";" + expires + ";path=/";
+        }
+
+        function getCookie(cname) {
+            let name = cname + "=";
+            let decodedCookie = decodeURIComponent(document.cookie);
+            let ca = decodedCookie.split(';');
+            for(let i = 0; i <ca.length; i++) {
+                let c = ca[i];
+                while (c.charAt(0) == ' ') {
+                c = c.substring(1);
+                }
+                if (c.indexOf(name) == 0) {
+                return c.substring(name.length, c.length);
+                }
+            }
+            return "";
+        }
+
+        async function awaitGameStart() {
+            console.log("Waiting for game start sync")
+            while (false) {
+                var response
+                setTimeout(() => {
+                    try {
+                        response = window.CheckGameStart()
+                        if (response != null) {
+                            
+                            
+                        }
+                    } catch (err) {
+                        console.log("No response")
+                    }
+                    
+                }, 2000);
+                if (response != null) {
+                    break
+                }
+            }
+        }
+
+        // Communication between here & in-game
+        async function awaitInGameResponse() {
+            
+            const gameUpdateChecker = setInterval(async () => {
+                if (typeof window.RecvScoreFromGame === "function") {
+                    
+                    var response = window.RecvScoreFromGame()
+                    if (response != null) {
+                        response = JSON.parse(response)
+                        // New Score
+                        console.log("Players new score: ", response)
+                        console.log("name :", response["name"])
+
+                        // Also NEED TO Make sure name can only be a singular name no spaces nor special characters
+                        if (response["name"] != "") {
+                            // Make post request with csrf token & sqlinjection proof
+                            // Save PalyerName in Cookies
+                            document.cookie = setCookie("playerName", response["name"], 30)
+                            // Post Score
+                            postData(response)
+                        } else {
+                            console.log("Cannot save guest player")
+                        }
+                    }
+                }
+            }, 1000);
+        }
     </script>
 
     <style>
